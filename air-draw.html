@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air Draw</title>
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #080810;
+    color: #fff;
+    font-family: system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  #container { position: relative; width: 100vw; height: 100vh; }
+
+  #webcam {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    opacity: 0;
+    transition: opacity 0.5s;
+  }
+  #webcam.visible { opacity: 0.22; }
+
+  #drawing-canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+  }
+
+  #overlay-canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+
+  /* ── Loading screen ── */
+  #loading {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: #080810; z-index: 200;
+    gap: 18px; transition: opacity 0.5s;
+  }
+  #loading.fade { opacity: 0; pointer-events: none; }
+
+  .logo {
+    font-size: 36px; font-weight: 700; letter-spacing: -1px;
+    background: linear-gradient(135deg, #a78bfa, #60a5fa, #34d399);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .loading-sub { font-size: 14px; color: rgba(255,255,255,0.4); }
+
+  .spinner {
+    width: 36px; height: 36px;
+    border: 2px solid rgba(255,255,255,0.08);
+    border-top-color: #a78bfa;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── Top toolbar ── */
+  #toolbar {
+    position: absolute; top: 18px; left: 50%;
+    transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px;
+    background: rgba(10, 10, 20, 0.75);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255,255,255,0.08);
+    padding: 8px 14px; border-radius: 999px;
+    z-index: 10;
+  }
+
+  .toolbar-label {
+    font-size: 11px; color: rgba(255,255,255,0.35);
+    text-transform: uppercase; letter-spacing: 0.06em;
+    margin-right: 2px;
+  }
+
+  .sep {
+    width: 1px; height: 22px;
+    background: rgba(255,255,255,0.1);
+    margin: 0 4px;
+  }
+
+  /* Color swatches */
+  .swatch {
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer; transition: transform 0.12s, border-color 0.12s;
+    flex-shrink: 0;
+  }
+  .swatch:hover { transform: scale(1.2); }
+  .swatch.active { border-color: #fff; transform: scale(1.2); }
+
+  /* Custom color picker */
+  #custom-color {
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 2px dashed rgba(255,255,255,0.35);
+    cursor: pointer; overflow: hidden;
+    position: relative; flex-shrink: 0;
+  }
+  #custom-color input[type=color] {
+    position: absolute; inset: -4px;
+    width: calc(100% + 8px); height: calc(100% + 8px);
+    opacity: 0; cursor: pointer;
+  }
+
+  /* Sliders */
+  .slider-wrap {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .slider-wrap input[type=range] {
+    -webkit-appearance: none;
+    width: 70px; height: 3px;
+    background: rgba(255,255,255,0.15);
+    border-radius: 2px; outline: none; cursor: pointer;
+  }
+  .slider-wrap input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 13px; height: 13px;
+    background: #fff; border-radius: 50%;
+    box-shadow: 0 0 6px rgba(167,139,250,0.8);
+  }
+  .slider-val {
+    font-size: 11px; color: rgba(255,255,255,0.5);
+    min-width: 20px; text-align: right;
+  }
+
+  /* Buttons */
+  .tb-btn {
+    background: rgba(255,255,255,0.07);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: rgba(255,255,255,0.75);
+    padding: 5px 12px; border-radius: 999px;
+    font-size: 12px; cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    white-space: nowrap;
+  }
+  .tb-btn:hover { background: rgba(255,255,255,0.15); color: #fff; }
+  .tb-btn.active { background: rgba(167,139,250,0.25); border-color: rgba(167,139,250,0.5); color: #c4b5fd; }
+  .tb-btn.danger:hover { background: rgba(239,68,68,0.2); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+
+  /* ── Status bar ── */
+  #status {
+    position: absolute; bottom: 22px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(10,10,20,0.75);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.07);
+    padding: 7px 20px; border-radius: 999px;
+    font-size: 13px; color: rgba(255,255,255,0.55);
+    z-index: 10; transition: all 0.3s; white-space: nowrap;
+  }
+
+  /* ── Gesture toast ── */
+  #gesture-toast {
+    position: absolute; bottom: 64px; left: 50%;
+    transform: translateX(-50%) translateY(4px);
+    background: rgba(167,139,250,0.15);
+    border: 1px solid rgba(167,139,250,0.3);
+    backdrop-filter: blur(12px);
+    padding: 6px 18px; border-radius: 999px;
+    font-size: 13px; color: #c4b5fd;
+    z-index: 10; opacity: 0;
+    transition: opacity 0.2s, transform 0.2s;
+    pointer-events: none;
+  }
+  #gesture-toast.show {
+    opacity: 1; transform: translateX(-50%) translateY(0);
+  }
+</style>
+</head>
+<body>
+
+<div id="loading">
+  <div class="logo">Air Draw</div>
+  <div class="spinner"></div>
+  <div class="loading-sub">Loading hand tracking model…</div>
+</div>
+
+<div id="container">
+  <video id="webcam" playsinline autoplay muted></video>
+  <canvas id="drawing-canvas"></canvas>
+  <canvas id="overlay-canvas"></canvas>
+
+  <div id="toolbar">
+    <span class="toolbar-label">Color</span>
+    <button class="swatch active" style="background:#ffffff" data-color="#ffffff"></button>
+    <button class="swatch" style="background:#f87171" data-color="#f87171"></button>
+    <button class="swatch" style="background:#fb923c" data-color="#fb923c"></button>
+    <button class="swatch" style="background:#facc15" data-color="#facc15"></button>
+    <button class="swatch" style="background:#4ade80" data-color="#4ade80"></button>
+    <button class="swatch" style="background:#60a5fa" data-color="#60a5fa"></button>
+    <button class="swatch" style="background:#a78bfa" data-color="#a78bfa"></button>
+    <button class="swatch" style="background:#f472b6" data-color="#f472b6"></button>
+    <div id="custom-color" title="Custom color">
+      <input type="color" id="color-picker" value="#ffffff">
+    </div>
+
+    <div class="sep"></div>
+
+    <span class="toolbar-label">Brush</span>
+    <div class="slider-wrap">
+      <input type="range" id="brush-size" min="1" max="30" value="5" step="1">
+      <span class="slider-val" id="brush-val">5</span>
+    </div>
+
+    <div class="sep"></div>
+
+    <span class="toolbar-label">Glow</span>
+    <div class="slider-wrap">
+      <input type="range" id="glow-size" min="0" max="40" value="15" step="1">
+      <span class="slider-val" id="glow-val">15</span>
+    </div>
+
+    <div class="sep"></div>
+
+    <button class="tb-btn active" id="cam-toggle">📷 Camera</button>
+    <button class="tb-btn danger" id="clear-btn">✕ Clear</button>
+  </div>
+
+  <div id="gesture-toast"></div>
+  <div id="status">Initializing…</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js"></script>
+<script>
+// ── Elements ──────────────────────────────────────────────
+const video      = document.getElementById('webcam');
+const drawCanvas = document.getElementById('drawing-canvas');
+const ovCanvas   = document.getElementById('overlay-canvas');
+const dctx       = drawCanvas.getContext('2d');
+const octx       = ovCanvas.getContext('2d');
+const statusEl   = document.getElementById('status');
+const toastEl    = document.getElementById('gesture-toast');
+const loadingEl  = document.getElementById('loading');
+const brushSlider = document.getElementById('brush-size');
+const brushVal   = document.getElementById('brush-val');
+const glowSlider = document.getElementById('glow-size');
+const glowVal    = document.getElementById('glow-val');
+const camToggle  = document.getElementById('cam-toggle');
+const colorPicker = document.getElementById('color-picker');
+const customBtn  = document.getElementById('custom-color');
+
+// ── State ────────────────────────────────────────────────
+let drawColor    = '#ffffff';
+let brushSize    = 5;
+let glowBlur     = 15;
+let isDrawing    = false;
+let camVisible   = true;
+let lastX = null, lastY = null;
+let smoothX = null, smoothY = null;
+const LERP       = 0.4;
+let toastTimer   = null;
+let prevGesture  = null;
+
+// ── Resize ───────────────────────────────────────────────
+function resize() {
+  drawCanvas.width = ovCanvas.width  = window.innerWidth;
+  drawCanvas.height = ovCanvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Color swatches ───────────────────────────────────────
+document.querySelectorAll('.swatch').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.swatch').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    drawColor = btn.dataset.color;
+    colorPicker.value = drawColor;
+    customBtn.style.background = 'transparent';
+  });
+});
+
+colorPicker.addEventListener('input', e => {
+  drawColor = e.target.value;
+  customBtn.style.background = drawColor;
+  document.querySelectorAll('.swatch').forEach(b => b.classList.remove('active'));
+});
+
+// ── Sliders ──────────────────────────────────────────────
+brushSlider.addEventListener('input', e => {
+  brushSize = parseInt(e.target.value);
+  brushVal.textContent = brushSize;
+});
+glowSlider.addEventListener('input', e => {
+  glowBlur = parseInt(e.target.value);
+  glowVal.textContent = glowBlur;
+});
+
+// ── Camera toggle ─────────────────────────────────────────
+camToggle.addEventListener('click', () => {
+  camVisible = !camVisible;
+  video.classList.toggle('visible', camVisible);
+  camToggle.classList.toggle('active', camVisible);
+});
+
+// ── Clear ─────────────────────────────────────────────────
+document.getElementById('clear-btn').addEventListener('click', () => {
+  dctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+});
+
+// ── Toast ─────────────────────────────────────────────────
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1200);
+}
+
+// ── Gesture detection ─────────────────────────────────────
+function fingerUp(lm, tip, pip) {
+  return lm[tip].y < lm[pip].y;
+}
+
+function detectGesture(lm) {
+  const idx    = fingerUp(lm, 8, 6);
+  const mid    = fingerUp(lm, 12, 10);
+  const ring   = fingerUp(lm, 16, 14);
+  const pinky  = fingerUp(lm, 20, 18);
+
+  // Pinch: index + thumb close together
+  const thumbTip = lm[4];
+  const idxTip   = lm[8];
+  const pinchDist = Math.hypot(thumbTip.x - idxTip.x, thumbTip.y - idxTip.y);
+  if (pinchDist < 0.06) return 'pinch';
+
+  // Open palm: all 4 fingers up
+  if (idx && mid && ring && pinky) return 'palm';
+
+  // Draw: only index up
+  if (idx && !mid && !ring && !pinky) return 'draw';
+
+  // Fist
+  if (!idx && !mid && !ring && !pinky) return 'fist';
+
+  return 'none';
+}
+
+// ── Draw hand skeleton ────────────────────────────────────
+const CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],[0,17]
+];
+
+function drawSkeleton(lm, alpha) {
+  octx.save();
+  octx.globalAlpha = alpha;
+  octx.strokeStyle = '#a78bfa';
+  octx.lineWidth = 1.5;
+  octx.shadowBlur = 6;
+  octx.shadowColor = '#a78bfa';
+
+  for (const [a, b] of CONNECTIONS) {
+    const pa = toScreen(lm[a]);
+    const pb = toScreen(lm[b]);
+    octx.beginPath();
+    octx.moveTo(pa.x, pa.y);
+    octx.lineTo(pb.x, pb.y);
+    octx.stroke();
+  }
+
+  // Joints
+  for (let i = 0; i < lm.length; i++) {
+    const p = toScreen(lm[i]);
+    octx.beginPath();
+    octx.arc(p.x, p.y, i === 8 ? 5 : 2.5, 0, Math.PI * 2);
+    octx.fillStyle = i === 8 ? '#fff' : '#c4b5fd';
+    octx.fill();
+  }
+  octx.restore();
+}
+
+function toScreen(lm) {
+  return {
+    x: (1 - lm.x) * ovCanvas.width,
+    y: lm.y * ovCanvas.height
+  };
+}
+
+// ── Erase area (palm gesture) ─────────────────────────────
+let erasePanStart = null;
+
+// ── Pan state ─────────────────────────────────────────────
+let panStart = null;
+let panOffset = { x: 0, y: 0 };
+let panTemp = { x: 0, y: 0 };
+let savedImageData = null;
+
+// ── MediaPipe hands ───────────────────────────────────────
+const hands = new Hands({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`
+});
+
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.72,
+  minTrackingConfidence: 0.6
+});
+
+hands.onResults(results => {
+  octx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    isDrawing = false;
+    lastX = null; lastY = null;
+    smoothX = null; smoothY = null;
+    panStart = null; erasePanStart = null;
+    statusEl.textContent = '🖐 Show your hand — point to draw';
+    return;
+  }
+
+  const lm = results.multiHandLandmarks[0];
+  const gesture = detectGesture(lm);
+  const tip = toScreen(lm[8]);
+
+  // Smooth cursor
+  smoothX = smoothX === null ? tip.x : smoothX + LERP * (tip.x - smoothX);
+  smoothY = smoothY === null ? tip.y : smoothY + LERP * (tip.y - smoothY);
+
+  drawSkeleton(lm, 0.6);
+
+  // Cursor ring
+  octx.beginPath();
+  octx.arc(smoothX, smoothY, brushSize / 2 + 6, 0, Math.PI * 2);
+  octx.strokeStyle = drawColor;
+  octx.lineWidth = 1.5;
+  octx.globalAlpha = 0.6;
+  octx.shadowBlur = 8;
+  octx.shadowColor = drawColor;
+  octx.stroke();
+  octx.globalAlpha = 1;
+  octx.shadowBlur = 0;
+
+  // Toast on gesture change
+  if (gesture !== prevGesture) {
+    if (gesture === 'draw')  showToast('✍️ Drawing');
+    if (gesture === 'fist')  showToast('✊ Pen lifted');
+    if (gesture === 'palm')  showToast('🖐 Erasing');
+    if (gesture === 'pinch') showToast('🤏 Panning');
+    prevGesture = gesture;
+  }
+
+  // ── DRAW ──
+  if (gesture === 'draw') {
+    statusEl.textContent = '✍️ Drawing — fist to pause · palm to erase · pinch to pan';
+    isDrawing = true;
+    panStart = null;
+
+    if (lastX !== null) {
+      dctx.beginPath();
+      dctx.moveTo(lastX, lastY);
+      dctx.lineTo(smoothX, smoothY);
+      dctx.strokeStyle = drawColor;
+      dctx.lineWidth = brushSize;
+      dctx.lineCap = 'round';
+      dctx.lineJoin = 'round';
+      if (glowBlur > 0) {
+        dctx.shadowBlur = glowBlur;
+        dctx.shadowColor = drawColor;
+      } else {
+        dctx.shadowBlur = 0;
+      }
+      dctx.stroke();
+      dctx.shadowBlur = 0;
+    }
+    lastX = smoothX; lastY = smoothY;
+
+  // ── FIST (pause) ──
+  } else if (gesture === 'fist') {
+    statusEl.textContent = '✊ Pen paused — point to draw';
+    isDrawing = false; lastX = null; lastY = null;
+    panStart = null;
+
+  // ── PALM (erase) ──
+  } else if (gesture === 'palm') {
+    statusEl.textContent = '🖐 Erasing — move palm to erase';
+    isDrawing = false; lastX = null; lastY = null;
+    panStart = null;
+    const eraseR = 40;
+    dctx.save();
+    dctx.globalCompositeOperation = 'destination-out';
+    dctx.beginPath();
+    dctx.arc(smoothX, smoothY, eraseR, 0, Math.PI * 2);
+    dctx.fillStyle = 'rgba(0,0,0,1)';
+    dctx.fill();
+    dctx.restore();
+    // Show erase circle
+    octx.beginPath();
+    octx.arc(smoothX, smoothY, eraseR, 0, Math.PI * 2);
+    octx.strokeStyle = 'rgba(239,68,68,0.7)';
+    octx.lineWidth = 2;
+    octx.setLineDash([5, 5]);
+    octx.stroke();
+    octx.setLineDash([]);
+
+  // ── PINCH (pan) ──
+  } else if (gesture === 'pinch') {
+    statusEl.textContent = '🤏 Panning — move hand to pan canvas';
+    isDrawing = false; lastX = null; lastY = null;
+
+    if (panStart === null) {
+      panStart = { x: smoothX, y: smoothY };
+      savedImageData = dctx.getImageData(0, 0, drawCanvas.width, drawCanvas.height);
+    } else {
+      const dx = smoothX - panStart.x;
+      const dy = smoothY - panStart.y;
+      dctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+      dctx.putImageData(savedImageData, dx, dy);
+    }
+
+  } else {
+    statusEl.textContent = '☝️ Point with index finger to draw';
+    isDrawing = false; lastX = null; lastY = null;
+    panStart = null;
+    if (gesture !== 'pinch') savedImageData = null;
+  }
+});
+
+// ── Camera setup ──────────────────────────────────────────
+const camera = new Camera(video, {
+  onFrame: async () => { await hands.send({ image: video }); },
+  width: 1280, height: 720
+});
+
+camera.start().then(() => {
+  video.classList.add('visible');
+  loadingEl.classList.add('fade');
+  setTimeout(() => loadingEl.style.display = 'none', 600);
+  statusEl.textContent = '🖐 Show your hand — point to draw';
+}).catch(err => {
+  loadingEl.innerHTML = `
+    <div class="logo">Air Draw</div>
+    <p style="color:rgba(255,100,100,0.9); max-width:300px; text-align:center; font-size:14px">
+      Camera error: ${err.message}<br><br>
+      Allow camera access and reload.
+    </p>`;
+});
+</script>
+</body>
+</html>
